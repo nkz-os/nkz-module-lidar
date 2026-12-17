@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- A job cut off by a worker or Redis restart now ends as `failed` with the
+  code `processing_interrupted`. RQ's registry cleanup is enabled again (its
+  CPU spin is gone in RQ 2.12) and failures Orion-LD missed are retried.
+
 ## [1.2.0] - 2026-05-04
 
 ### Fixed (post-audit remediation)
