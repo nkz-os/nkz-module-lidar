@@ -16,7 +16,7 @@ import logging
 import socket
 import sys
 import uuid
-from typing import Dict, Optional, Tuple
+from typing import Optional, Tuple
 
 from redis import Redis
 from rq import Queue, Worker
@@ -31,9 +31,10 @@ from app.services.redact_url import redact_url_credentials
 INTERRUPTED_CODE = "processing_interrupted"
 INTERRUPTED_MESSAGE = "The processing was interrupted before it finished. Start it again."
 
-# RQ job id -> reason, for failures Orion could not record yet. In memory on
-# purpose: after a restart reconcile_failed_jobs() rebuilds it from Redis.
-_unsynced: Dict[str, str] = {}
+# Redis hash, RQ job id -> reason: failures Orion could not record yet. It is in
+# Redis because exception handlers run in the work-horse, a child process, while
+# the retry runs in the worker.
+UNSYNCED_KEY = f"{settings.WORKER_QUEUE_NAME}:unsynced-failures"
 
 
 class LidarWorker(Worker):
@@ -145,7 +146,7 @@ def _sync_orion_failure(job: Job, reason: str) -> None:
     """
     Synchronize an RQ failure to Orion; a failed attempt is kept for retry.
     """
-    from app.services.orion_client import OrionNotFound
+    from app.services.orion_client import OrionNotFound, OrionRejected
 
     job_entity_id, tenant_id = _extract_job_context(job)
     if not job_entity_id or not tenant_id:
@@ -161,8 +162,10 @@ def _sync_orion_failure(job: Job, reason: str) -> None:
         _mark_orion_job_failed(job_entity_id, tenant_id, reason)
     except OrionNotFound:
         logger.warning("No Orion entity %s for RQ job %s", job_entity_id, job.id)
+    except OrionRejected:
+        logger.exception("Orion rejected the failure of RQ job %s; not retrying", job.id)
     except Exception:
-        _unsynced[job.id] = reason
+        job.connection.hset(UNSYNCED_KEY, job.id, reason[:4000])
         logger.exception(
             "Failed to sync Orion failure for RQ job %s (%s); will retry", job.id, reason
         )
@@ -174,16 +177,17 @@ def _sync_orion_failure(job: Job, reason: str) -> None:
             job_entity_id,
             tenant_id,
         )
-    _unsynced.pop(job.id, None)
+    job.connection.hdel(UNSYNCED_KEY, job.id)
 
 
 def retry_unsynced_failures(redis_conn: Redis) -> None:
     """Retry the failures Orion could not record when they happened."""
-    for job_id, reason in list(_unsynced.items()):
+    for raw_id, raw_reason in redis_conn.hgetall(UNSYNCED_KEY).items():
+        job_id, reason = raw_id.decode(), raw_reason.decode()
         try:
             job = Job.fetch(job_id, connection=redis_conn)
         except NoSuchJobError:
-            _unsynced.pop(job_id, None)
+            redis_conn.hdel(UNSYNCED_KEY, job_id)
             continue
         _sync_orion_failure(job, reason)
 
@@ -233,8 +237,15 @@ def reconcile_failed_jobs(redis_conn: Redis, queue_name: str) -> None:
 
 
 def create_redis_connection() -> Redis:
-    """Create Redis connection from settings."""
-    return Redis.from_url(settings.REDIS_URL)
+    """
+    Create Redis connection from settings.
+
+    RQ sets its own socket timeout only on connections opened after the Worker
+    exists. The startup reconcile opens one before, and RQ would reuse it to
+    wait for jobs with no limit: if Redis vanished without closing it, the
+    worker would never notice. WORKER_TTL is above RQ's longest blocking wait.
+    """
+    return Redis.from_url(settings.REDIS_URL, socket_timeout=settings.WORKER_TTL)
 
 
 def run_worker():

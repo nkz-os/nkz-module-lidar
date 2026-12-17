@@ -6,6 +6,11 @@
 - A job cut off by a worker or Redis restart now ends as `failed` with the
   code `processing_interrupted`. RQ's registry cleanup is enabled again (its
   CPU spin is gone in RQ 2.12) and failures Orion-LD missed are retried.
+- The worker no longer waits forever when Redis disappears without closing the
+  connection.
+
+### Changed
+- RQ is pinned to 2.12.0. Backend tests that do not need PDAL run in CI.
 
 ## [1.2.0] - 2026-05-04
 
