@@ -55,6 +55,7 @@
   "droneLidar": "Georeferenced drone LiDAR",
   "availableLayers": "Available Layers",
   "errorProcessing": "Processing error",
+  "errorInterrupted": "The processing was interrupted before it finished. Start it again.",
   "errorFileType": "Only .LAZ and .LAS files are supported",
   "errorFileSize": "File too large (max 500MB)",
   "errorUpload": "Error uploading file",

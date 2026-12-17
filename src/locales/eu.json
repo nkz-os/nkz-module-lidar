@@ -55,6 +55,7 @@
   "droneLidar": "Dron LiDAR geoerreferentziatua",
   "availableLayers": "Geruza Erabilgarriak",
   "errorProcessing": "Prozesamendu errorea",
+  "errorInterrupted": "Prozesamendua amaitu aurretik eten da. Abiarazi berriro.",
   "errorFileType": ".LAZ eta .LAS fitxategiak soilik onartzen dira",
   "errorFileSize": "Fitxategia handiegia da (geh. 500MB)",
   "errorUpload": "Errorea fitxategia igotzean",

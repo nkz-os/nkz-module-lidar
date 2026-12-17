@@ -15,6 +15,14 @@ from app.common.tenant_utils import normalize_tenant_id
 logger = logging.getLogger(__name__)
 
 
+class OrionRejected(RuntimeError):
+    """Orion refused the request itself (4xx): sending it again cannot help."""
+
+
+class OrionNotFound(OrionRejected):
+    """Orion answered 404: the entity does not exist."""
+
+
 def _make_headers(tenant_id: str) -> dict:
     n = normalize_tenant_id(tenant_id)
     headers = {
@@ -94,6 +102,10 @@ class OrionLDClient:
         with httpx.Client(timeout=30.0) as client:
             resp = client.request(method, url, json=json_data, headers=req_headers)
         logger.debug(f"[orion-sync] {method} {endpoint} -> {resp.status_code}")
+        if resp.status_code == 404:
+            raise OrionNotFound(f"Orion request failed 404: {resp.text}")
+        if 400 <= resp.status_code < 500 and resp.status_code not in (408, 429):
+            raise OrionRejected(f"Orion request failed {resp.status_code}: {resp.text}")
         if resp.status_code not in (200, 201, 204):
             raise RuntimeError(f"Orion request failed {resp.status_code}: {resp.text}")
         if resp.content:

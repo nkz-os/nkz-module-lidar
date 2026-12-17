@@ -205,6 +205,13 @@ const LidarLayerControl: React.FC = () => {
   // Handlers
   // =========================================================================
 
+  const processingErrorText = (error: unknown, fallback: string) => {
+    if (error instanceof JobFailedError && error.status.error_code === 'processing_interrupted') {
+      return t('errorInterrupted');
+    }
+    return error instanceof Error ? error.message : fallback;
+  };
+
   const handleStartProcessing = async () => {
     if (!selectedEntityGeometry) {
       setErrorWithTimeout(t('errorNoGeometry'));
@@ -224,8 +231,7 @@ const LidarLayerControl: React.FC = () => {
         setManualDownload(error.status.manual_download_links);
         return;
       }
-      const msg = error instanceof Error ? error.message : t('errorProcessing');
-      setErrorWithTimeout(msg);
+      setErrorWithTimeout(processingErrorText(error, t('errorProcessing')));
     }
   };
 
@@ -377,7 +383,7 @@ const LidarLayerControl: React.FC = () => {
   const handleUploadError = (error: unknown) => {
     setUploadJobStatus(null);
     if (error instanceof DOMException && error.name === 'AbortError') return;
-    setErrorWithTimeout(error instanceof Error ? error.message : t('errorUpload'));
+    setErrorWithTimeout(processingErrorText(error, t('errorUpload')));
   };
 
   const handleRetryWithCrs = async () => {

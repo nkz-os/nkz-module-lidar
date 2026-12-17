@@ -20,6 +20,7 @@ from typing import Optional, Tuple
 
 from redis import Redis
 from rq import Queue, Worker
+from rq.exceptions import AbandonedJobError, NoSuchJobError
 from rq.job import Job
 from rq.registry import FailedJobRegistry
 
@@ -27,26 +28,29 @@ from app.config import settings
 from app.services.redact_url import redact_url_credentials
 
 
-class NoMaintenanceWorker(Worker):
+INTERRUPTED_CODE = "processing_interrupted"
+INTERRUPTED_MESSAGE = "The processing was interrupted before it finished. Start it again."
+
+# Redis hash, RQ job id -> reason: failures Orion could not record yet. It is in
+# Redis because exception handlers run in the work-horse, a child process, while
+# the retry runs in the worker.
+UNSYNCED_KEY = f"{settings.WORKER_QUEUE_NAME}:unsynced-failures"
+
+
+class LidarWorker(Worker):
     """
-    RQ Worker that skips the built-in maintenance task loop and pubsub.
+    RQ Worker without pubsub that also retries failures Orion missed.
 
-    RQ's clean_registries() in the maintenance task causes 100% CPU spin
-    in our environment (both 1.15.1 and 1.16.2). We disable it here and
-    rely on Redis key expiry + the reconcile_failed_jobs() startup step
-    instead.
-
-    The pubsub thread (redis-py 5.0.1) also busy-loops because sleep_time
+    The pubsub thread (redis-py 5.0.1) busy-loops because sleep_time
     is passed as timeout to get_message() where block=False ignores it.
     We disable pubsub entirely — work-horse-killed notifications are
     handled by reconcile_failed_jobs() on next startup.
     """
 
     def run_maintenance_tasks(self) -> None:
-        """No-op: skip RQ registry cleaning to avoid CPU hang, but still
-        mark the maintenance cycle as completed so the loop doesn't spin."""
-        from datetime import datetime, timezone
-        self.last_cleaned_at = datetime.now(timezone.utc)
+        """RQ's cleanup fails the jobs whose worker died; then retry Orion."""
+        super().run_maintenance_tasks()
+        retry_unsynced_failures(self.connection)
 
     def subscribe(self) -> None:
         """No-op: disable pubsub thread to avoid redis-py 5.0.1 busy-loop."""
@@ -97,6 +101,15 @@ def _extract_job_context(job: Job) -> Tuple[Optional[str], Optional[str]]:
     return job_entity_id, tenant_id
 
 
+def _job_value(entity: dict, name: str):
+    """Value of a job attribute, whichever name form the broker answers with."""
+    for key in (name, f"https://nkz-os.org/ns/{name}", f"nkz:{name}"):
+        attr = entity.get(key)
+        if isinstance(attr, dict) and "value" in attr:
+            return attr["value"]
+    return None
+
+
 def _mark_orion_job_failed(job_entity_id: str, tenant_id: str, error_message: str) -> None:
     """
     Mark Orion DataProcessingJob as failed with terminal metadata.
@@ -105,26 +118,25 @@ def _mark_orion_job_failed(job_entity_id: str, tenant_id: str, error_message: st
     from app.services.orion_client import get_orion_client
 
     client = get_orion_client(tenant_id)
-    # The pipeline already recorded a terminal state with a stable code and
-    # user-facing links; do not replace it with a generic failure.
-    try:
-        current = client.get_job_sync(job_entity_id) or {}
-        current_msg = None
-        for key in ("statusMessage", "https://nkz-os.org/ns/statusMessage", "nkz:statusMessage"):
-            attr = current.get(key)
-            if isinstance(attr, dict) and "value" in attr:
-                current_msg = attr["value"]
-                break
-    except Exception:
-        current_msg = None
-    if current_msg == "manual_download_required":
-        logger.info("Keeping manual_download_required state for %s", job_entity_id)
+    current = client.get_job_sync(job_entity_id) or {}
+    # The job finished or the user cancelled it; only RQ missed the ending.
+    status = _job_value(current, "status")
+    if status in ("completed", "cancelled"):
+        logger.info("Keeping %s state for %s", status, job_entity_id)
         return
+    # A stable code and user-facing links are already recorded; do not replace
+    # them with a generic failure.
+    current_msg = _job_value(current, "statusMessage")
+    if current_msg in ("manual_download_required", INTERRUPTED_CODE):
+        logger.info("Keeping %s state for %s", current_msg, job_entity_id)
+        return
+    interrupted = AbandonedJobError.__name__ in error_message
     updates = {
         "status": "failed",
         "progress": 100,
-        "statusMessage": "Worker failure",
-        "errorMessage": error_message[:4000],  # avoid huge payloads
+        "statusMessage": INTERRUPTED_CODE if interrupted else "Worker failure",
+        # avoid huge payloads
+        "errorMessage": INTERRUPTED_MESSAGE if interrupted else error_message[:4000],
         "completedAt": datetime.utcnow().isoformat() + "Z",
     }
     client.update_job_sync(job_entity_id, **updates)
@@ -132,8 +144,10 @@ def _mark_orion_job_failed(job_entity_id: str, tenant_id: str, error_message: st
 
 def _sync_orion_failure(job: Job, reason: str) -> None:
     """
-    Best-effort synchronization from RQ failure state -> Orion failed state.
+    Synchronize an RQ failure to Orion; a failed attempt is kept for retry.
     """
+    from app.services.orion_client import OrionNotFound, OrionRejected
+
     job_entity_id, tenant_id = _extract_job_context(job)
     if not job_entity_id or not tenant_id:
         logger.warning(
@@ -146,16 +160,36 @@ def _sync_orion_failure(job: Job, reason: str) -> None:
 
     try:
         _mark_orion_job_failed(job_entity_id, tenant_id, reason)
+    except OrionNotFound:
+        logger.warning("No Orion entity %s for RQ job %s", job_entity_id, job.id)
+    except OrionRejected:
+        logger.exception("Orion rejected the failure of RQ job %s; not retrying", job.id)
+    except Exception:
+        job.connection.hset(UNSYNCED_KEY, job.id, reason[:4000])
+        logger.exception(
+            "Failed to sync Orion failure for RQ job %s (%s); will retry", job.id, reason
+        )
+        return
+    else:
         logger.info(
             "Synced Orion failure for RQ job %s -> %s (tenant=%s)",
             job.id,
             job_entity_id,
             tenant_id,
         )
-    except Exception:
-        logger.exception(
-            "Failed to sync Orion failure for RQ job %s (%s)", job.id, reason
-        )
+    job.connection.hdel(UNSYNCED_KEY, job.id)
+
+
+def retry_unsynced_failures(redis_conn: Redis) -> None:
+    """Retry the failures Orion could not record when they happened."""
+    for raw_id, raw_reason in redis_conn.hgetall(UNSYNCED_KEY).items():
+        job_id, reason = raw_id.decode(), raw_reason.decode()
+        try:
+            job = Job.fetch(job_id, connection=redis_conn)
+        except NoSuchJobError:
+            redis_conn.hdel(UNSYNCED_KEY, job_id)
+            continue
+        _sync_orion_failure(job, reason)
 
 
 def _rq_exception_handler(job: Job, exc_type, exc_value, traceback) -> bool:
@@ -203,8 +237,15 @@ def reconcile_failed_jobs(redis_conn: Redis, queue_name: str) -> None:
 
 
 def create_redis_connection() -> Redis:
-    """Create Redis connection from settings."""
-    return Redis.from_url(settings.REDIS_URL)
+    """
+    Create Redis connection from settings.
+
+    RQ sets its own socket timeout only on connections opened after the Worker
+    exists. The startup reconcile opens one before, and RQ would reuse it to
+    wait for jobs with no limit: if Redis vanished without closing it, the
+    worker would never notice. WORKER_TTL is above RQ's longest blocking wait.
+    """
+    return Redis.from_url(settings.REDIS_URL, socket_timeout=settings.WORKER_TTL)
 
 
 def run_worker():
@@ -223,11 +264,12 @@ def run_worker():
 
     queues = [Queue(settings.WORKER_QUEUE_NAME, connection=redis_conn)]
 
-    worker = NoMaintenanceWorker(
+    worker = LidarWorker(
         queues,
         name=worker_name,
         connection=redis_conn,
-        default_worker_ttl=settings.WORKER_TIMEOUT,
+        default_worker_ttl=settings.WORKER_TTL,
+        maintenance_interval=settings.WORKER_MAINTENANCE_INTERVAL,
         exception_handlers=[_rq_exception_handler],
         work_horse_killed_handler=_work_horse_killed_handler,
     )

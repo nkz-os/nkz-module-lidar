@@ -168,7 +168,7 @@ def get_redis_queue() -> Queue:
 
 
 _NKZ_NS = "https://nkz-os.org/ns/"
-KNOWN_ERROR_CODES = {"manual_download_required"}
+KNOWN_ERROR_CODES = {"manual_download_required", "processing_interrupted"}
 # Links must point at the CNIG host the downloader already talks to (single source).
 CNIG_LINK_PREFIX = urlsplit(CNIG_BASE_URL)._replace(path="/", query="", fragment="").geturl()
 

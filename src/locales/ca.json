@@ -55,6 +55,7 @@
   "droneLidar": "Dron LiDAR georeferenciat",
   "availableLayers": "Capes Disponibles",
   "errorProcessing": "Error en el processament",
+  "errorInterrupted": "El processament es va interrompre abans d'acabar. Torna a iniciar-lo.",
   "errorFileType": "Nomes es permeten arxius .LAZ i .LAS",
   "errorFileSize": "L'arxiu es massa gran (max. 500MB)",
   "errorUpload": "Error en pujar l'arxiu",

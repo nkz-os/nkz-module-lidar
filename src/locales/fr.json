@@ -55,6 +55,7 @@
   "droneLidar": "Drone LiDAR georeference",
   "availableLayers": "Couches Disponibles",
   "errorProcessing": "Erreur de traitement",
+  "errorInterrupted": "Le traitement a été interrompu avant la fin. Relancez-le.",
   "errorFileType": "Seuls les fichiers .LAZ et .LAS sont acceptes",
   "errorFileSize": "Fichier trop volumineux (max 500 Mo)",
   "errorUpload": "Erreur lors de l'import du fichier",

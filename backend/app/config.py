@@ -63,7 +63,11 @@ class Settings(BaseSettings):
     # work-horse, which loses the failure context.
     WORKER_QUEUE_NAME: str = "lidar-processing"
     WORKER_TIMEOUT: int = 1800        # 30 min — RQ job_timeout
-    WORKER_MAINTENANCE_INTERVAL: int = 600  # 10 min — RQ registry cleanup interval
+    # An idle worker waits at most WORKER_TTL - 15 s on Redis before it looks
+    # again. This bounds both the registry cleanup and the recovery from a
+    # connection that died without being closed. Unrelated to job duration.
+    WORKER_TTL: int = 180
+    WORKER_MAINTENANCE_INTERVAL: int = 60  # minimum seconds between RQ registry cleanups
     MAX_UPLOAD_SIZE: int = 500 * 1024 * 1024  # 500 MB
     PY3DTILES_TIMEOUT: int = 1500     # 25 min — subprocess.run timeout
 
