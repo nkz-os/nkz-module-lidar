@@ -2,6 +2,7 @@
 import logging
 import sys
 import types
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -12,6 +13,9 @@ from test_manual_download import _import_with_stubs
 def lidar_pipeline(monkeypatch):
     # Stubs PDAL when it is absent (CI without conda) and the MinIO-backed storage module.
     (module,) = _import_with_stubs(monkeypatch, "app.services.lidar_pipeline")
+    # The pipeline loads the EU/UK bounds at construction; use the repo copy, not the image path.
+    bounds = Path(__file__).resolve().parent.parent / "data" / "eu_uk_bounds.geojson"
+    monkeypatch.setattr(module.settings, "EUROPE_BOUNDS_GEOJSON_PATH", str(bounds))
     return module
 
 
