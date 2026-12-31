@@ -808,7 +808,12 @@ class LidarPipeline:
             )
 
             if result.exit_code != 0:
-                logger.error(f"MDS terrain generation failed: {result.stderr}")
+                # ToolResult has no stderr: the tool's output lines are in stdout.
+                output_tail = "\n".join((result.stdout or [])[-50:])
+                logger.error(
+                    f"MDS terrain generation failed (exit_code={result.exit_code}) "
+                    f"for layer {layer_id}:\n{output_tail}"
+                )
                 return
 
             # Upload tiles to MinIO
